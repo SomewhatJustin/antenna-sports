@@ -126,7 +126,7 @@ fn renders_live_and_upcoming_sports_without_allowing_html_in_titles() {
 
     let page = render_page(&view, 16 * 60 + 30, "4:30 PM");
 
-    assert!(page.contains("1 sports broadcast is on now"));
+    assert!(page.contains("<h1>1 game on now</h1>"));
     assert!(page.contains("College Football"));
     assert!(page.contains("Starts at 5:30 PM"));
     assert!(page.contains("Scoreboard &lt;script&gt;alert(1)&lt;/script&gt;"));
@@ -162,6 +162,7 @@ fn watch_links_follow_the_live_cards_station_and_skip_unconfigured_stations() {
     let url = "https://jellyfin.example/web/#/details?id=fox&serverId=server";
     let watch_links = [("KTBC HDTV", url.parse().unwrap())].into();
     let page = render_page_with_watch_links(&view, 16 * 60, "4:00 PM", &watch_links);
+    assert!(page.contains("<h1>2 games on now</h1>"));
     let document = Html::parse_document(&page);
     let selector = Selector::parse("a.watch-live").unwrap();
     let links: Vec<_> = document.select(&selector).collect();

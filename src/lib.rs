@@ -722,8 +722,8 @@ pub fn render_page_with_watch_links(
     let live_count = view.live.len();
     let headline = match live_count {
         0 => "No sports are on right now".to_string(),
-        1 => "1 sports broadcast is on now".to_string(),
-        count => format!("{count} sports broadcasts are on now"),
+        1 => "1 game on now".to_string(),
+        count => format!("{count} games on now"),
     };
 
     let live_cards = if view.live.is_empty() {
@@ -796,7 +796,7 @@ header{{display:flex;justify-content:space-between;align-items:center;gap:24px;m
 .section-head{{display:flex;align-items:end;justify-content:space-between;margin-bottom:20px}}.section-head h2{{font-size:30px}}button{{appearance:none;border:0;background:var(--surface-2);color:var(--text);font:inherit;font-size:14px;padding:10px 16px;border-radius:999px;cursor:pointer}}button:hover{{background:#2a2a2d}}button:focus-visible{{outline:2px solid var(--blue);outline-offset:3px}}
 .upcoming-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}}.upcoming-card{{min-height:164px;display:flex;flex-direction:column;background:#101010}}.upcoming-card .card-top{{margin-bottom:22px}}
 .empty{{grid-column:1/-1;background:var(--surface);border-radius:18px;padding:36px;display:flex;flex-direction:column;gap:6px;color:var(--muted)}}.empty strong{{color:var(--text);font-size:21px}}.empty.compact{{padding:24px}}footer{{margin-top:64px;color:#6e6e73;font-size:12px;line-height:1.5}}
-@media(max-width:640px){{main{{width:min(100% - 24px,980px);padding-top:28px}}header{{margin-bottom:56px;align-items:flex-start}}.location{{max-width:150px}}h1{{font-size:46px}}.live-grid,.upcoming-grid{{grid-template-columns:1fr}}.live-card{{min-height:190px}}.card{{border-radius:16px;padding:20px}}.section-head{{align-items:center}}}}
+@media(max-width:640px){{main{{width:min(100% - 24px,980px);padding-top:28px}}header{{margin-bottom:56px;align-items:flex-start}}.location{{max-width:150px}}h1{{font-size:clamp(32px, 9vw, 46px)}}.live-grid,.upcoming-grid{{grid-template-columns:1fr}}.live-card{{min-height:190px}}.card{{border-radius:16px;padding:20px}}.section-head{{align-items:center}}}}
 </style>
 </head>
 <body><main>
