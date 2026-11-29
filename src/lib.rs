@@ -529,7 +529,12 @@ pub fn local_sports_view(
     enrich_program_scores(&mut programs, games);
     reconcile_live_overruns(&mut programs, now_minutes);
     let mut view = classify_sports(programs, now_minutes);
-    for slot in &mut view.upcoming {
+    for (slot, expected_state) in view
+        .live
+        .iter_mut()
+        .map(|slot| (slot, "in"))
+        .chain(view.upcoming.iter_mut().map(|slot| (slot, "pre")))
+    {
         let Some(league) = generic_game_league(&slot.title) else {
             continue;
         };
@@ -542,11 +547,14 @@ pub fn local_sports_view(
         });
         if let Some(game) = candidates.next()
             && candidates.next().is_none()
-            && game.state == "pre"
+            && game.state == expected_state
             && game.start_minutes.is_some()
             && game.networks.contains(&slot.network)
         {
             slot.title = format!("{} at {}", game.away.name, game.home.name);
+            if game.state == "in" {
+                slot.score = Some(game.clone());
+            }
         }
     }
     view

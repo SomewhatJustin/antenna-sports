@@ -100,6 +100,35 @@ fn resolves_only_a_unique_upcoming_game_for_the_league_network_and_local_start()
 }
 
 #[test]
+fn resolves_live_generic_kxan_slot_with_the_score_and_clock() {
+    // Reduced ESPN capture for the November 28 KXAN 6:30 PM Central airing.
+    let board = r#"{"events":[{"date":"2026-11-29T00:30Z","status":{"type":{"shortDetail":"14:57 - 2nd","state":"in"}},"competitions":[{"broadcasts":[{"names":["NBC"]}],"competitors":[{"homeAway":"home","score":"3","team":{"shortDisplayName":"Oregon"}},{"homeAway":"away","score":"3","team":{"shortDisplayName":"Washington"}}]}]}]}"#;
+    let games = antenna_sports::parse_guide_scoreboard(
+        board,
+        "college-football",
+        chrono::NaiveDate::from_ymd_opt(2026, 11, 28).unwrap(),
+    )
+    .unwrap();
+    let slot = Program {
+        station: "KXAN HDTV".into(),
+        channel: "36.1".into(),
+        start_minutes: 18 * 60 + 30,
+        end_minutes: 22 * 60,
+        ..program("College Football", "NBC")
+    };
+    let view = local_sports_view(vec![slot], &games, 19 * 60);
+    let [card] = view.live.as_slice() else {
+        panic!("expected one live card")
+    };
+    assert_eq!(card.title, "Washington at Oregon");
+    let score = card.score.as_ref().unwrap();
+    assert_eq!(
+        (&*score.away.score, &*score.home.score, &*score.status),
+        ("3", "3", "14:57 - 2nd")
+    );
+}
+
+#[test]
 fn parses_scores_rankings_and_game_state() {
     let games = parse_football_scoreboard(SCOREBOARD, true).expect("scoreboard should parse");
     let indiana = games
