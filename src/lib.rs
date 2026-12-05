@@ -159,7 +159,14 @@ pub fn apply_airing_detail(program: &mut Program, html: &str) {
             "at" | "vs" | "versus" | "@"
         )
     });
-    if named_matchup || is_non_game_sports_show(&program.title) {
+    // Only a game series can borrow its episode matchup. Otherwise a studio
+    // airing with misleading details could masquerade as a confirmed game.
+    if named_matchup
+        || is_non_game_sports_show(&program.title)
+        || (!baseball_listing(program)
+            && generic_game_league(&program.title).is_none()
+            && !normalize_words(&program.title).ends_with(" football championship"))
+    {
         return;
     }
     if let Some(title) = program
@@ -457,6 +464,11 @@ pub fn merge_adjacent_programs(mut programs: Vec<Program>) -> Vec<Program> {
                 && candidate.title == program.title
                 && candidate.start_minutes <= program.start_minutes
                 && candidate.end_minutes >= program.start_minutes
+                // Without a common airing ID, a later football start is a new slot,
+                // even when both guide titles simply say "College Football".
+                && (candidate.start_minutes == program.start_minutes
+                    || baseball_listing(&program)
+                    || (candidate.airing_id.is_some() && candidate.airing_id == program.airing_id))
                 && (candidate.airing_id.is_none()
                     || program.airing_id.is_none()
                     || candidate.airing_id == program.airing_id)
@@ -522,20 +534,62 @@ pub fn local_sports_view(
     games: &[FootballGame],
     now_minutes: i32,
 ) -> SportsView {
-    // A national network name does not establish local carriage. Only programs
-    // from the Austin guide can become cards; ESPN supplies scores and state.
     let mut programs = merge_adjacent_programs(programs);
     reconcile_local_slots(&mut programs);
-    enrich_program_scores(&mut programs, games);
-    reconcile_live_overruns(&mut programs, now_minutes);
-    let mut view = classify_sports(programs, now_minutes);
+    let (mut admitted, football): (Vec<_>, Vec<_>) =
+        programs.into_iter().partition(baseball_listing);
+    let mlb: Vec<_> = games
+        .iter()
+        .filter(|g| g.league == "mlb")
+        .cloned()
+        .collect();
+    enrich_program_scores(&mut admitted, &mlb);
+    reconcile_live_overruns(&mut admitted, now_minutes);
+    // Require a one-to-one event-to-airing match; incomplete records may make
+    // a match ambiguous, but can never authorize a card themselves.
+    let mut matches = vec![Vec::new(); football.len()];
+    for event in games
+        .iter()
+        .filter(|g| matches!(g.league.as_str(), "nfl" | "college-football"))
+    {
+        let slots: Vec<_> = football
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| football_candidate(p, event))
+            .map(|(i, _)| i)
+            .collect();
+        for &i in &slots {
+            matches[i].push((event, slots.len()));
+        }
+    }
+    for (mut slot, candidates) in football.into_iter().zip(matches) {
+        let [(event, 1)] = candidates.as_slice() else {
+            continue;
+        };
+        if event.start_minutes.is_none()
+            || !event.networks.contains(&normalize_network(&slot.network))
+        {
+            continue;
+        }
+        if generic_game_league(&slot.title).is_some() {
+            slot.title = format!("{} at {}", event.away.name, event.home.name);
+        }
+        slot.score = Some((*event).clone());
+        admitted.push(slot);
+    }
+    let mut view = classify_sports(admitted, now_minutes);
+    view.upcoming.retain(|slot| {
+        slot.score
+            .as_ref()
+            .is_none_or(|g| g.league == "mlb" || g.state == "pre")
+    });
     for (slot, expected_state) in view
         .live
         .iter_mut()
         .map(|slot| (slot, "in"))
         .chain(view.upcoming.iter_mut().map(|slot| (slot, "pre")))
     {
-        let Some(league) = generic_game_league(&slot.title) else {
+        let Some(league @ "mlb") = generic_game_league(&slot.title) else {
             continue;
         };
         let mut candidates = games.iter().filter(|game| {
@@ -558,6 +612,55 @@ pub fn local_sports_view(
         }
     }
     view
+}
+
+fn baseball_listing(p: &Program) -> bool {
+    let baseball = |label: &str| {
+        let label = normalize_words(label);
+        label.contains("baseball")
+            || label.contains("world series")
+            || label.split_whitespace().any(|word| word == "mlb")
+    };
+    baseball(&p.title)
+        || p.detail_url
+            .as_deref()
+            .and_then(|url| url.trim_end_matches('/').rsplit('/').next())
+            .is_some_and(baseball)
+}
+
+fn football_candidate(slot: &Program, event: &FootballGame) -> bool {
+    if !event.networks.is_empty() && !event.networks.contains(&normalize_network(&slot.network)) {
+        return false;
+    }
+    if let Some(league) = generic_game_league(&slot.title) {
+        return league == event.league
+            && event
+                .start_minutes
+                .is_none_or(|start| start == slot.start_minutes);
+    }
+    // Named carriage can differ slightly from the published kickoff (e.g. KVUE
+    // at 3:10 for a 3:00 kickoff). Never apply this tolerance to a generic slot.
+    if event
+        .start_minutes
+        .is_some_and(|start| start.abs_diff(slot.start_minutes) > 15)
+    {
+        return false;
+    }
+    let title = normalize_words(&slot.title.replace('@', " at "));
+    let Some((a, b)) = [" at ", " vs ", " versus "]
+        .iter()
+        .find_map(|sep| title.split_once(sep))
+    else {
+        return false;
+    };
+    let matches = |side: &str, team: &TeamScore| {
+        [&team.name, &team.location, &team.abbreviation]
+            .iter()
+            .any(|alias| !alias.is_empty() && normalize_words(alias) == side)
+            || normalize_words(&format!("{} {}", team.location, team.name)) == side
+    };
+    (matches(a, &event.away) && matches(b, &event.home))
+        || (matches(b, &event.away) && matches(a, &event.home))
 }
 
 fn generic_game_league(title: &str) -> Option<&'static str> {

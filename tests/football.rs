@@ -42,31 +42,29 @@ fn resolves_only_a_unique_upcoming_game_for_the_league_network_and_local_start()
         let now = slot.start_minutes - 60;
         local_sports_view(vec![slot], games, now)
             .upcoming
-            .remove(0)
-            .title
+            .into_iter()
+            .map(|p| p.title)
+            .next()
     };
     let mut games = board(&events, "college-football");
     games.extend(board(&events, "nfl"));
     assert_eq!(
         upcoming("College Football", 1440, &games),
-        "Michigan St at UCLA"
+        Some("Michigan St at UCLA".into())
     );
-    assert_eq!(upcoming("College Football", 0, &games), "College Football");
+    assert_eq!(upcoming("College Football", 0, &games), None);
+    assert_eq!(upcoming("College Football", 1500, &games), None);
+    assert_eq!(upcoming("Local A at Local B", 1440, &games), None);
     assert_eq!(
-        upcoming("College Football", 1500, &games),
-        "College Football"
+        upcoming("MLB Baseball", 1440, &games),
+        Some("MLB Baseball".into())
     );
-    assert_eq!(
-        upcoming("Local A at Local B", 1440, &games),
-        "Local A at Local B"
-    );
-    assert_eq!(upcoming("MLB Baseball", 1440, &games), "MLB Baseball");
     let mut baseball = events.clone();
     baseball[1]["competitions"][0]["competitors"][0]["team"]["shortDisplayName"] = json!("Brewers");
     baseball[1]["competitions"][0]["competitors"][1]["team"]["shortDisplayName"] = json!("Rays");
     assert_eq!(
         upcoming("World Series Game 2", 1440, &board(&baseball, "mlb")),
-        "Rays at Brewers"
+        Some("Rays at Brewers".into())
     );
     let mut incomplete = events.clone();
     incomplete[0]["competitions"][0]["broadcasts"] = json!([]);
@@ -76,7 +74,7 @@ fn resolves_only_a_unique_upcoming_game_for_the_league_network_and_local_start()
             1440,
             &board(&incomplete, "college-football")
         ),
-        "College Football"
+        None
     );
     incomplete[0]["competitions"][0]["broadcasts"] = json!([{"names": ["CBS"]}]);
     incomplete[0]["date"] = Value::Null;
@@ -86,7 +84,7 @@ fn resolves_only_a_unique_upcoming_game_for_the_league_network_and_local_start()
             1440,
             &board(&incomplete, "college-football")
         ),
-        "College Football"
+        None
     );
     events[0]["competitions"][0]["broadcasts"][0]["names"] = json!(["CBS"]);
     assert_eq!(
@@ -95,7 +93,7 @@ fn resolves_only_a_unique_upcoming_game_for_the_league_network_and_local_start()
             1440,
             &board(&events, "college-football")
         ),
-        "College Football"
+        None
     );
 }
 
@@ -276,6 +274,9 @@ fn does_not_mark_a_scheduled_world_series_broadcast_live_before_first_pitch() {
 #[test]
 fn excludes_other_regional_games_on_the_same_network() {
     let mut games = parse_football_scoreboard(SCOREBOARD, true).unwrap();
+    for game in &mut games {
+        game.start_minutes = Some(870);
+    }
     games.push(FootballGame {
         away: TeamScore {
             name: "UTSA".into(),
@@ -334,12 +335,10 @@ fn never_falls_back_to_national_games_without_a_local_listing() {
 }
 
 #[test]
-fn keeps_an_unresolved_local_listing_without_guessing_a_regional_matchup() {
+fn omits_an_unresolved_local_listing_without_guessing_a_regional_matchup() {
     let games = parse_football_scoreboard(SCOREBOARD, true).unwrap();
     let view = local_sports_view(vec![program("College Football", "CBS")], &games, 16 * 60);
-    assert_eq!(view.live.len(), 1);
-    assert_eq!(view.live[0].title, "College Football");
-    assert!(view.live[0].score.is_none());
+    assert!(view.live.is_empty());
 }
 
 #[test]
@@ -347,6 +346,7 @@ fn filters_upcoming_games_by_local_carriage_and_uses_central_schedule_times() {
     let mut games = parse_football_scoreboard(SCOREBOARD, true).unwrap();
     for game in &mut games {
         game.state = "pre".into();
+        game.start_minutes = Some(870);
         game.status = "10/24 - 3:30 PM EDT".into();
     }
     let view = local_sports_view(vec![program("Michigan St at UCLA", "CBS")], &games, 12 * 60);

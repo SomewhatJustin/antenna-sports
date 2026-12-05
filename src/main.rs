@@ -502,7 +502,11 @@ mod refresh_tests {
             .into_iter()
             .find(|p| p.airing_id.as_deref() == Some("airing-276532"))
             .unwrap();
-        for original in ["College Football Scoreboard", "West at East"] {
+        for original in [
+            "College Football Scoreboard",
+            "Saturday Football Roundtable",
+            "West at East",
+        ] {
             slot.title = original.into();
             apply_airing_detail(&mut slot, include_str!("../tests/fixtures/detail.html"));
             assert_eq!(slot.title, original);

@@ -1,7 +1,7 @@
 use antenna_sports::{Program, local_sports_view, parse_football_scoreboard};
 
 #[test]
-fn only_the_immediately_preceding_local_game_can_overrun_into_postgame() {
+fn neither_local_game_claims_the_postgame_slot() {
     let mut game = parse_football_scoreboard(include_str!("fixtures/espn-football.json"), true)
         .unwrap()
         .into_iter()
@@ -18,10 +18,11 @@ fn only_the_immediately_preceding_local_game_can_overrun_into_postgame() {
     first_game.away.name = first_title.split(" at ").next().unwrap().into();
     first_game.away.location = first_game.away.name.clone();
     first_game.away.abbreviation = "OLD".into();
+    first_game.start_minutes = Some(720);
+    game.start_minutes = Some(900);
     let postgame = listing("NFL Postgame", 1080, 1110);
     let view = local_sports_view(vec![first, second, postgame], &[first_game, game], 1090);
-    assert_eq!(view.live.len(), 1);
-    assert_eq!(view.live[0].title, second_title);
+    assert!(view.live.is_empty());
 }
 
 fn listing(title: &str, start: i32, end: i32) -> Program {
@@ -41,21 +42,21 @@ fn listing(title: &str, start: i32, end: i32) -> Program {
 #[test]
 fn newer_local_slot_replaces_overlapping_earlier_slot() {
     let programs = vec![
-        listing("Earlier local game", 720, 990),
-        listing("Later local game", 925, 1110),
+        listing("Earlier MLB Baseball game", 720, 990),
+        listing("Later MLB Baseball game", 925, 1110),
     ];
     for programs in [programs.clone(), programs.into_iter().rev().collect()] {
         let view = local_sports_view(programs, &[], 970);
         assert_eq!(view.live.len(), 1);
-        assert_eq!(view.live[0].title, "Later local game");
+        assert_eq!(view.live[0].title, "Later MLB Baseball game");
     }
 }
 
 #[test]
 fn ambiguous_same_start_local_matchups_are_not_guessed() {
     let programs = vec![
-        listing("Regional game one", 925, 1110),
-        listing("Regional game two", 925, 1110),
+        listing("Regional MLB Baseball game one", 925, 1110),
+        listing("Regional MLB Baseball game two", 925, 1110),
     ];
     let view = local_sports_view(programs, &[], 970);
     assert!(
@@ -66,7 +67,7 @@ fn ambiguous_same_start_local_matchups_are_not_guessed() {
 
 #[test]
 fn identical_period_copies_remain_one_local_broadcast() {
-    let first = listing("Local game", 925, 1080);
+    let first = listing("MLB Baseball game", 925, 1080);
     let continuation = Program {
         end_minutes: 1110,
         ..first.clone()
@@ -78,12 +79,12 @@ fn identical_period_copies_remain_one_local_broadcast() {
 
 #[test]
 fn distinct_channels_can_still_have_simultaneous_games() {
-    let first = listing("Local game", 925, 1110);
+    let first = listing("MLB Baseball game", 925, 1110);
     let second = Program {
         station: "KTBC HDTV".into(),
         network: "FOX".into(),
         channel: "7.1".into(),
-        ..listing("Other local game", 925, 1110)
+        ..listing("Other MLB Baseball game", 925, 1110)
     };
     let view = local_sports_view(vec![first, second], &[], 970);
     assert_eq!(view.live.len(), 2);

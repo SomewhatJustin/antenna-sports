@@ -1,5 +1,5 @@
 use antenna_sports::{
-    episode_title_for_airing, local_sports_view, parse_football_scoreboard, parse_schedule,
+    episode_title_for_airing, local_sports_view, parse_guide_scoreboard, parse_schedule,
     render_page_with_watch_links,
 };
 
@@ -22,8 +22,12 @@ fn november_first_capture_shows_only_the_locally_scheduled_cbs_game() {
         )
         .unwrap();
     }
-    let games = parse_football_scoreboard(include_str!("fixtures/espn-2026-11-01-nfl.json"), false)
-        .unwrap();
+    let games = parse_guide_scoreboard(
+        include_str!("fixtures/espn-2026-11-01-nfl.json"),
+        "nfl",
+        chrono::NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+    )
+    .unwrap();
     assert_eq!(games.iter().filter(|game| game.state == "in").count(), 2);
     let view = local_sports_view(programs, &games, 16 * 60 + 12);
     assert_eq!(view.live.len(), 1);

@@ -80,7 +80,7 @@ fn merges_a_broadcast_split_across_schedule_periods() {
         start_minutes: 17 * 60 + 30,
         end_minutes: 18 * 60,
         detail_url: None,
-        airing_id: None,
+        airing_id: Some("same-airing".into()),
         score: None,
     };
     let second = Program {
