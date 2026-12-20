@@ -1,3 +1,6 @@
+mod affiliate;
+pub use affiliate::affiliate_view;
+use antenna_core::broadcast;
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
@@ -348,7 +351,9 @@ fn parse_team_score(value: &Value, include_rankings: bool) -> Option<TeamScore> 
     Some(TeamScore {
         name: team["shortDisplayName"]
             .as_str()
-            .or_else(|| team["location"].as_str())?
+            .or_else(|| team["location"].as_str())
+            .or_else(|| team["name"].as_str())
+            .or_else(|| team["displayName"].as_str())?
             .to_string(),
         location: team["location"].as_str().unwrap_or_default().to_string(),
         abbreviation: team["abbreviation"]
@@ -436,18 +441,7 @@ pub fn reconcile_live_overruns(programs: &mut Vec<Program>, now_minutes: i32) {
 }
 
 fn is_non_game_sports_show(title: &str) -> bool {
-    let title = normalize_words(title);
-    is_overrun_placeholder(&title)
-        || title.contains("countdown")
-        || title.contains("pregame")
-        || title.contains("pre game")
-        || title.contains("kickoff")
-        || title.contains("showtime")
-        || title.contains("football today")
-        || matches!(
-            title.trim_start_matches("the "),
-            "nfl today" | "fox nfl sunday" | "football night in america"
-        )
+    broadcast::studio(title)
 }
 
 fn is_overrun_placeholder(title: &str) -> bool {
@@ -628,39 +622,36 @@ fn baseball_listing(p: &Program) -> bool {
             .is_some_and(baseball)
 }
 
+// Compatibility for old period-grid captures, which lack a station series field.
+// A fragment starting after kickoff may be a continuation, not a fresh airing.
 fn football_candidate(slot: &Program, event: &FootballGame) -> bool {
-    if !event.networks.is_empty() && !event.networks.contains(&normalize_network(&slot.network)) {
+    if is_non_game_sports_show(&slot.title)
+        || (!event.networks.is_empty()
+            && !event.networks.contains(&normalize_network(&slot.network)))
+    {
         return false;
     }
     if let Some(league) = generic_game_league(&slot.title) {
         return league == event.league
             && event
                 .start_minutes
-                .is_none_or(|start| start == slot.start_minutes);
+                .is_none_or(|start| (0..=30).contains(&(start - slot.start_minutes)));
     }
-    // Named carriage can differ slightly from the published kickoff (e.g. KVUE
-    // at 3:10 for a 3:00 kickoff). Never apply this tolerance to a generic slot.
-    if event
-        .start_minutes
-        .is_some_and(|start| start.abs_diff(slot.start_minutes) > 15)
-    {
-        return false;
-    }
-    let title = normalize_words(&slot.title.replace('@', " at "));
-    let Some((a, b)) = [" at ", " vs ", " versus "]
+    let aliases = |t: &TeamScore| {
+        [
+            t.name.clone(),
+            t.location.clone(),
+            t.abbreviation.clone(),
+            format!("{} {}", t.location, t.name),
+        ]
         .iter()
-        .find_map(|sep| title.split_once(sep))
-    else {
-        return false;
+        .map(|s| broadcast::words(s))
+        .collect()
     };
-    let matches = |side: &str, team: &TeamScore| {
-        [&team.name, &team.location, &team.abbreviation]
-            .iter()
-            .any(|alias| !alias.is_empty() && normalize_words(alias) == side)
-            || normalize_words(&format!("{} {}", team.location, team.name)) == side
-    };
-    (matches(a, &event.away) && matches(b, &event.home))
-        || (matches(b, &event.away) && matches(a, &event.home))
+    event
+        .start_minutes
+        .is_none_or(|start| start.abs_diff(slot.start_minutes) <= 90)
+        && broadcast::named_match(&slot.title, &[aliases(&event.away), aliases(&event.home)])
 }
 
 fn generic_game_league(title: &str) -> Option<&'static str> {
@@ -864,7 +855,9 @@ pub fn render_page_with_watch_links(
     };
 
     let upcoming_cards = view.upcoming.iter().map(|program| {
-        let when = if program.start_minutes >= 1440 && now_minutes < 1440 {
+        let when = if program.start_minutes <= now_minutes {
+            format!("Coverage from {} · Awaiting start", format_clock(program.start_minutes))
+        } else if program.start_minutes >= 1440 && now_minutes < 1440 {
             format!("Tomorrow at {}", format_clock(program.start_minutes))
         } else {
             format!("Starts at {}", format_clock(program.start_minutes))
@@ -912,7 +905,7 @@ header{{display:flex;justify-content:space-between;align-items:center;gap:24px;m
 </head>
 <body><main>
 <header><div class="brand">Antenna Sports</div><div class="location">Austin, TX · 78746<br>ABC · CBS · FOX · NBC</div></header>
-<section><p class="eyebrow">ON YOUR ANTENNA NOW</p><h1>{headline}</h1><p class="subhead">Live football and baseball on Austin's major over-the-air networks.</p><div class="live-grid">{live_cards}</div></section>
+<section><p class="eyebrow">ON YOUR ANTENNA NOW</p><h1>{headline}</h1><p class="subhead">Live sports on Austin's major over-the-air networks.</p><div class="live-grid">{live_cards}</div></section>
 {recent_section}
 <section><div class="section-head"><h2>Next 24 hours</h2><button type="button" onclick="location.reload()">Refresh</button></div>{upcoming_section}</section>
 <footer>Updated {updated_at} Central · Refreshes every 5 minutes<br>Austin antenna listings from On TV Tonight · Scores from ESPN.</footer>

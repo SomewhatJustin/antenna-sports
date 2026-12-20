@@ -1,0 +1,91 @@
+{
+  "events": [
+    {
+      "id": "401873126",
+      "name": "Chicago Bears at Buffalo Bills",
+      "date": "2026-12-20T01:20Z",
+      "status": {
+        "clock": 0.0,
+        "displayClock": "0:00",
+        "period": 4,
+        "type": {
+          "id": "3",
+          "name": "STATUS_FINAL",
+          "state": "post",
+          "completed": true,
+          "description": "Final",
+          "detail": "Final",
+          "shortDetail": "Final"
+        }
+      },
+      "competitions": [
+        {
+          "date": "2026-12-20T01:20Z",
+          "broadcasts": [
+            {
+              "market": "national",
+              "names": [
+                "CBS"
+              ]
+            }
+          ],
+          "status": {
+            "clock": 0.0,
+            "displayClock": "0:00",
+            "period": 4,
+            "type": {
+              "id": "3",
+              "name": "STATUS_FINAL",
+              "state": "post",
+              "completed": true,
+              "description": "Final",
+              "detail": "Final",
+              "shortDetail": "Final"
+            },
+            "isTBDFlex": false
+          },
+          "competitors": [
+            {
+              "homeAway": "home",
+              "winner": true,
+              "score": "34",
+              "team": {
+                "location": "Buffalo",
+                "displayName": "Buffalo Bills",
+                "shortDisplayName": "Bills",
+                "name": "Bills",
+                "abbreviation": "BUF"
+              },
+              "records": [
+                {
+                  "type": "total",
+                  "name": "overall",
+                  "summary": "12-2"
+                }
+              ]
+            },
+            {
+              "homeAway": "away",
+              "winner": false,
+              "score": "28",
+              "team": {
+                "location": "Chicago",
+                "displayName": "Chicago Bears",
+                "shortDisplayName": "Bears",
+                "name": "Bears",
+                "abbreviation": "CHI"
+              },
+              "records": [
+                {
+                  "type": "total",
+                  "name": "overall",
+                  "summary": "11-3"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

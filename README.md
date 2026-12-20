@@ -1,6 +1,6 @@
 # Antenna Sports
 
-A tiny Rust dashboard showing live football and baseball games carried by Austin's ABC, CBS, FOX, or NBC stations for ZIP 78746. On TV Tonight's Austin antenna listings determine which games are available locally; ESPN supplies scores and game state. Regional games on the same national network are not assumed to air in Austin.
+A tiny Rust dashboard showing live sports carried by Austin's ABC, CBS, FOX, or NBC stations for ZIP 78746. On TV Tonight's Austin antenna listings determine which games are available locally; ESPN supplies scores and game state. Regional games on the same national network are not assumed to air in Austin.
 
 The server binds to `127.0.0.1:8790` by design. Put it behind a private reverse proxy such as Tailscale Serve if you want to view it from other devices.
 
@@ -58,7 +58,13 @@ The deployment job expects a self-hosted GitHub Actions runner on the production
 
 ## Data source
 
-Local broadcasts and matchups come from On TV Tonight's Austin antenna guide, using a shared locale cookie jar for schedule and airing details. ESPN's publicly accessible scoreboard endpoints supply scores and game state. If the local schedule is unavailable, the page reports an error instead of falling back to the national slate. This project is not affiliated with or endorsed by these providers, the listed networks, leagues, or teams.
+The standalone `antenna-core/` crate reads On TV Tonight’s individual KTBC, KVUE, KXAN and KEYE schedules. Each listing uses that affiliate’s episode title and Central start time, not a national series detail page. The guide covers today and tomorrow; the third day supplies end boundaries. Missing station days can reuse unexpired cached rows.
+
+`antenna_core::broadcast` exposes `fetch_listings`, `refresh_scores`, `favorite`, `favorite_rank` and `hold_reason` for schedulers. Times are Unix milliseconds. The dashboard uses the same refresh logic through `dashboard_scores`, retaining team scores and rankings separately from the scheduler JSON. A match needs the same network and league, unique in both directions: up to 90 minutes apart for exact team aliases or 30 minutes for an unnamed series. Studio entries delimit broadcast slots but are not sports candidates. A tracked game keeps its ESPN ID through overtime; a zero clock alone is not final.
+
+Run `cargo test -p antenna-core --locked` for offline fixture tests or `cargo run -p antenna-core --example check --locked` for a read-only upstream check. The Dec 19 KEYE and ESPN fixtures are reduced provider captures; `bills.json` is a synthetic in-progress variant.
+
+ESPN's publicly accessible scoreboard endpoints supply scores and game state. If the local schedule is unavailable, the page reports an error instead of falling back to the national slate. This project is not affiliated with or endorsed by these providers, the listed networks, leagues, or teams.
 
 ## License
 

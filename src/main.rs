@@ -6,12 +6,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use antenna_sports::{
-    FootballGame, Period, Program, apply_airing_detail, decode_schedule_response,
-    local_sports_view, parse_guide_scoreboard, parse_schedule, periods_around, render_page,
-    render_page_with_watch_links,
-};
-use anyhow::{Context, Result};
+use antenna_core::broadcast::{MINUTE, Snapshot, dashboard_scores, fetch_listings};
+#[cfg(test)]
+use antenna_sports::{Program, apply_airing_detail, local_sports_view, parse_schedule};
+use antenna_sports::{affiliate_view, render_page, render_page_with_watch_links};
+use anyhow::Result;
 use axum::{
     Router,
     extract::State,
@@ -19,13 +18,13 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::get,
 };
-use chrono::{Duration as ChronoDuration, Timelike, Utc};
+use chrono::{Timelike, Utc};
 use chrono_tz::America::Chicago;
-use reqwest::{Client, Url};
+use reqwest::Url;
+use serde_json::{Value, json};
 use tokio::{
     net::TcpListener,
     sync::{Mutex, watch},
-    task::JoinSet,
 };
 use tower_http::trace::TraceLayer;
 use tracing::{info, warn};
@@ -108,17 +107,12 @@ async fn main() -> Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
 
-    let client = Client::builder()
-        .user_agent("AntennaSports/0.1 (+private personal TV guide)")
-        .timeout(Duration::from_secs(20))
-        .build()
-        .context("build HTTP client")?;
-
+    let guide = Arc::new(Mutex::new(GuideCache::default()));
     let watch_links = Arc::new(jellyfin_watch_links());
     let state = AppState::new(Arc::new(move || {
-        let client = client.clone();
+        let guide = guide.clone();
         let watch_links = watch_links.clone();
-        Box::pin(async move { build_live_page(&client, &watch_links).await })
+        Box::pin(async move { build_live_page(&guide, &watch_links).await })
     }));
     let app = Router::new()
         .route("/health", get(health))
@@ -218,7 +212,7 @@ async fn refresh_response(state: AppState, retry: bool) -> Response {
 }
 
 fn loading_page() -> String {
-    let view = local_sports_view(Vec::new(), &[], 0);
+    let view = affiliate_view(&[], &Snapshot::default(), 0);
     let base = render_page(&view, 0, "—");
     let head = base
         .split("<body>")
@@ -228,7 +222,7 @@ fn loading_page() -> String {
     format!(
         r##"{head}<body><main aria-busy="true">
 <header><div class="brand">Antenna Sports</div><div class="location">Austin, TX · 78746<br>ABC · CBS · FOX · NBC</div></header>
-<section><p class="eyebrow">ON YOUR ANTENNA NOW</p><h1>Finding your games.</h1><p class="subhead" id="refresh-status" role="status">Loading live football and baseball on your antenna…</p>
+<section><p class="eyebrow">ON YOUR ANTENNA NOW</p><h1>Finding your games.</h1><p class="subhead" id="refresh-status" role="status">Loading live sports on your antenna…</p>
 <div class="live-grid" aria-hidden="true"><div class="card skeleton"></div><div class="card skeleton"></div></div>
 <button id="retry" type="button" hidden>Retry refresh</button><noscript><p>JavaScript is required to load live scores. Reload this page after a moment to see the refreshed schedule.</p></noscript></section></main>
 <style>.refresh-error .live-grid{{display:none}}.skeleton{{min-height:210px;background:linear-gradient(110deg,#141414 25%,#222 45%,#141414 65%);background-size:250% 100%;animation:shimmer 1.6s linear infinite}}[hidden]{{display:none!important}}@keyframes shimmer{{to{{background-position:-250% 0}}}}@media(prefers-reduced-motion:reduce){{.skeleton{{animation:none}}}}</style>
@@ -268,163 +262,106 @@ load('GET');
     )
 }
 
-async fn build_live_page(client: &Client, watch_links: &HashMap<&str, Url>) -> Result<String> {
+#[derive(Default)]
+struct GuideCache {
+    listings: Vec<Value>,
+    snapshot: Snapshot,
+}
+
+impl GuideCache {
+    fn active(&self, listings: &[Value], time: i64) -> (Vec<Value>, Value) {
+        let mut active: Vec<_> = listings
+            .iter()
+            .filter(|p| {
+                !p["tier"].is_null()
+                    && p["start"]
+                        .as_i64()
+                        .is_some_and(|s| s <= time + 1440 * MINUTE)
+                    && p["end"].as_i64().is_some_and(|e| e >= time - 90 * MINUTE)
+            })
+            .cloned()
+            .collect();
+        // Carry a live event through midnight even if it has left the new guide day.
+        let mut previous = json!({});
+        for row in &self.listings {
+            let Some(id) = row["id"].as_str() else {
+                continue;
+            };
+            let score = &self.snapshot.scores[id];
+            if score["state"] != "live" {
+                continue;
+            }
+            if let Some(slot) = active.iter_mut().find(|p| p["id"] == id) {
+                if slot["title"] != row["title"] || slot["league"] != row["league"] {
+                    continue;
+                }
+                slot["held"] = json!(true);
+            } else if row["end"].as_i64().is_some_and(|e| {
+                e <= time
+                    && (time - e <= 90 * MINUTE
+                        || score["checked"]
+                            .as_i64()
+                            .is_some_and(|checked| time - checked <= 90 * MINUTE))
+            }) {
+                let mut held = row.clone();
+                held["held"] = json!(true);
+                active.push(held);
+            } else {
+                continue;
+            }
+            previous[id] = score.clone();
+        }
+        active.sort_by_key(|p| p["start"].as_i64());
+        (active, previous)
+    }
+}
+
+async fn build_live_page(
+    cache: &Mutex<GuideCache>,
+    watch_links: &HashMap<&str, Url>,
+) -> Result<String> {
     let now = Utc::now().with_timezone(&Chicago);
-    let yesterday = now.date_naive() - ChronoDuration::days(1);
-    let today = now.date_naive();
-    let tomorrow = now.date_naive() + ChronoDuration::days(1);
-
-    let (
-        programs,
-        college_yesterday,
-        nfl_yesterday,
-        mlb_yesterday,
-        college_today,
-        nfl_today,
-        mlb_today,
-        college_tomorrow,
-        nfl_tomorrow,
-        mlb_tomorrow,
-    ) = tokio::join!(
-        fetch_local_programs(now.date_naive(), now.hour()),
-        fetch_espn_scoreboard(client, today, yesterday, "football", "college-football"),
-        fetch_espn_scoreboard(client, today, yesterday, "football", "nfl"),
-        fetch_espn_scoreboard(client, today, yesterday, "baseball", "mlb"),
-        fetch_espn_scoreboard(client, today, today, "football", "college-football"),
-        fetch_espn_scoreboard(client, today, today, "football", "nfl"),
-        fetch_espn_scoreboard(client, today, today, "baseball", "mlb"),
-        fetch_espn_scoreboard(client, today, tomorrow, "football", "college-football"),
-        fetch_espn_scoreboard(client, today, tomorrow, "football", "nfl"),
-        fetch_espn_scoreboard(client, today, tomorrow, "baseball", "mlb"),
-    );
-
-    require_available_source(&[college_today.is_ok(), nfl_today.is_ok(), mlb_today.is_ok()])?;
-    let mut games = Vec::new();
-    append_games(
-        &mut games,
-        college_yesterday,
-        "yesterday's college football",
-        Some("in"),
-    );
-    append_games(&mut games, nfl_yesterday, "yesterday's NFL", Some("in"));
-    append_games(&mut games, mlb_yesterday, "yesterday's MLB", Some("in"));
-    append_games(&mut games, college_today, "college football", None);
-    append_games(&mut games, nfl_today, "NFL", None);
-    append_games(&mut games, mlb_today, "MLB", None);
-    append_games(
-        &mut games,
-        college_tomorrow,
-        "tomorrow's college football",
-        Some("pre"),
-    );
-    append_games(&mut games, nfl_tomorrow, "tomorrow's NFL", Some("pre"));
-    append_games(&mut games, mlb_tomorrow, "tomorrow's MLB", Some("pre"));
-
-    games.sort_by_key(|game| {
-        (
-            game.league.clone(),
-            game.start_minutes,
-            game.networks.clone(),
-            game.away.abbreviation.clone(),
-            game.home.abbreviation.clone(),
-        )
-    });
-    games.dedup();
-
+    let time = now.timestamp_millis();
+    let mut cache = cache.lock().await;
+    let (listings, partial) = fetch_listings(time, &cache.listings).await?;
+    if partial {
+        warn!("one or more affiliate pages unavailable");
+    }
+    let (active, previous) = cache.active(&listings, time);
+    let mut snapshot = dashboard_scores(&active, &previous, time).await;
+    if snapshot.requested > 0 {
+        require_available_source(&[
+            snapshot.succeeded > 0,
+            snapshot
+                .scores
+                .as_object()
+                .is_some_and(|s| s.values().any(|v| v["checked"] == time)),
+        ])?;
+    }
+    for (id, game) in &cache.snapshot.games {
+        if !snapshot.scores[id].is_null() && !snapshot.games.contains_key(id) {
+            snapshot.games.insert(id.clone(), game.clone());
+        }
+    }
+    let view = affiliate_view(&active, &snapshot, time);
+    cache.listings = listings;
+    for p in active.into_iter().filter(|p| p["held"] == true) {
+        if !cache.listings.iter().any(|q| q["id"] == p["id"]) {
+            cache.listings.push(p);
+        }
+    }
+    cache.snapshot = snapshot;
     let now_minutes = (now.hour() * 60 + now.minute()) as i32;
-    let view = local_sports_view(programs?, &games, now_minutes);
-    let updated_at = now.format("%-I:%M %p").to_string();
     Ok(render_page_with_watch_links(
         &view,
         now_minutes,
-        &updated_at,
+        &now.format("%-I:%M %p").to_string(),
         watch_links,
     ))
 }
 
-async fn fetch_local_programs(date: chrono::NaiveDate, hour: u32) -> Result<Vec<Program>> {
-    // The provider sets encrypted locale cookies. Detail pages ignore region query
-    // parameters, so they must share this cookie jar with the schedule requests.
-    let client = Client::builder()
-        .user_agent("AntennaSports/0.1 (+private personal TV guide)")
-        .cookie_store(true)
-        .timeout(Duration::from_secs(20))
-        .build()?;
-    let mut requests = JoinSet::new();
-    for period in periods_around(date, hour) {
-        let client = client.clone();
-        requests.spawn(async move { fetch_local_period(&client, period).await });
-    }
-    let mut programs = Vec::new();
-    while let Some(result) = requests.join_next().await {
-        programs.extend(result.context("join local schedule request")??);
-    }
-
-    let urls = programs
-        .iter()
-        .filter_map(|program| program.detail_url.clone())
-        .collect::<std::collections::HashSet<_>>();
-    let mut details = JoinSet::new();
-    for url in urls {
-        let client = client.clone();
-        details.spawn(async move {
-            let result = async {
-                client
-                    .get(&url)
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .text()
-                    .await
-            }
-            .await;
-            (url, result)
-        });
-    }
-    while let Some(result) = details.join_next().await {
-        let (url, result) = result.context("join local airing details request")?;
-        match result {
-            Ok(html) => {
-                for program in &mut programs {
-                    if program.detail_url.as_deref() == Some(&url) {
-                        apply_airing_detail(program, &html);
-                    }
-                }
-            }
-            Err(error) => warn!(%error, %url, "local matchup unavailable; keeping guide title"),
-        }
-    }
-    Ok(programs)
-}
-
-async fn fetch_local_period(client: &Client, period: Period) -> Result<Vec<Program>> {
-    let date = period.date.to_string();
-    let body = client
-        .get("https://www.ontvtonight.com/guide/schedule")
-        .query(&[
-            ("provider", "Y341768466"),
-            ("region", "78746"),
-            ("TVperiod", period.name),
-            ("date", date.as_str()),
-        ])
-        .send()
-        .await
-        .context("request Austin antenna schedule")?
-        .error_for_status()
-        .context("Austin antenna schedule returned an error")?
-        .text()
-        .await?;
-    let mut programs = parse_schedule(&decode_schedule_response(&body)?)?;
-    // Keep the product's football/baseball scope before replacing generic titles
-    // with matchup names from the detail pages.
-    programs.retain(is_supported_listing);
-    for program in &mut programs {
-        program.start_minutes += period.day_offset * 1440;
-        program.end_minutes += period.day_offset * 1440;
-    }
-    Ok(programs)
-}
-
+// Legacy grid capture compatibility tests; production uses affiliate pages above.
+#[cfg(test)]
 fn is_supported_listing(program: &Program) -> bool {
     let supported = |name: &str| {
         let name = name.to_ascii_lowercase();
@@ -449,51 +386,53 @@ fn require_available_source(available: &[bool]) -> Result<()> {
     Ok(())
 }
 
-fn append_games(
-    destination: &mut Vec<FootballGame>,
-    result: Result<Vec<FootballGame>>,
-    source: &str,
-    required_state: Option<&str>,
-) {
-    match result {
-        Ok(mut games) => {
-            if let Some(state) = required_state {
-                games.retain(|game| game.state == state);
-            }
-            destination.extend(games);
-        }
-        Err(error) => warn!(%error, %source, "ESPN scores unavailable"),
-    }
-}
-
-async fn fetch_espn_scoreboard(
-    client: &Client,
-    guide_date: chrono::NaiveDate,
-    date: chrono::NaiveDate,
-    sport: &str,
-    league: &str,
-) -> Result<Vec<FootballGame>> {
-    let date = date.format("%Y%m%d").to_string();
-    let url = format!("https://site.api.espn.com/apis/site/v2/sports/{sport}/{league}/scoreboard");
-    let body = client
-        .get(url)
-        .query(&[("dates", date.as_str()), ("limit", "1000")])
-        .send()
-        .await
-        .context("request football scoreboard")?
-        .error_for_status()
-        .context("football scoreboard returned an error")?
-        .text()
-        .await
-        .context("read football scoreboard")?;
-    parse_guide_scoreboard(&body, league, guide_date)
-}
-
 #[cfg(test)]
 mod refresh_tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::Semaphore;
+
+    #[test]
+    fn held_overtime_survives_midnight_and_an_extended_delay() {
+        let end = antenna_core::broadcast::event_start("2026-12-20T05:30Z").unwrap();
+        let now = end + 100 * MINUTE;
+        let listing = json!({"id":"game","league":"football/nfl","network":"CBS","tier":5,"start":end-180*MINUTE,"end":end});
+        let cache = GuideCache {
+            listings: vec![listing],
+            snapshot: Snapshot {
+                scores: json!({"game":{"eventId":"e","state":"live","checked":now-MINUTE}}),
+                ..Default::default()
+            },
+        };
+        let (active, previous) = cache.active(&[], now);
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0]["held"], true);
+        assert_eq!(previous["game"]["eventId"], "e");
+        assert!(cache.active(&[], now + 1440 * MINUTE).0.is_empty());
+    }
+
+    // Exercise the real refresh without binding a port or talking to a running app.
+    #[tokio::test]
+    #[ignore = "reads public affiliate and scoreboard endpoints"]
+    async fn live_affiliate_page() {
+        let guide = Mutex::new(GuideCache::default());
+        let page = tokio::time::timeout(
+            Duration::from_secs(30),
+            build_live_page(&guide, &HashMap::new()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let cache = guide.lock().await;
+        assert!(!cache.listings.is_empty());
+        assert!(page.contains("Next 24 hours"));
+        println!(
+            "{} listings, {} matched games, {} cards",
+            cache.listings.len(),
+            cache.snapshot.games.len(),
+            page.matches("<article").count()
+        );
+    }
 
     #[test]
     fn episode_details_do_not_relabel_a_studio_show_or_named_game() {

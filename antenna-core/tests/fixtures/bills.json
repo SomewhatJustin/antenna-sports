@@ -1,0 +1,5 @@
+{"events":[{"id":"example","name":"Chicago Bears at Buffalo Bills","date":"2026-12-20T01:20Z",
+ "status":{"type":{"state":"in","shortDetail":"2nd"}},"competitions":[{
+ "broadcasts":[{"names":["CBS"]}],"odds":[{"spread":-3.5}],"competitors":[
+ {"homeAway":"away","score":"7","team":{"location":"Chicago","name":"Bears","shortDisplayName":"Bears","displayName":"Chicago Bears"},"records":[{"type":"total","summary":"8-1-1"}]},
+ {"homeAway":"home","score":"0","team":{"location":"Buffalo","name":"Bills","shortDisplayName":"Bills","displayName":"Buffalo Bills"}}]}]}]}
